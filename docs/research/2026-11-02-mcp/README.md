@@ -23,11 +23,9 @@ The tool limit allowed three researchers concurrently alongside the parent; the 
 
 ## Knowledge-base publication
 
-The canonical kb connector returned internal errors. A direct write to the same `https://kb.braisenly.com/mcp` endpoint returned **HTTP 503 Service Unavailable**. No alternate knowledge base was used.
+The initial November 2 publication attempt failed with connector errors and HTTP 503. On November 28, all eight entries were created in canonical `master-kb` and read back. Every stored note body matches its current local Markdown source exactly, including the refreshed implementation plan. The previously recorded deferred-file paths are retained as provenance; those staged files were absent during reconciliation, and no alternate knowledge base was used.
 
-Every full research report, the context log, builder check, design and final plan is staged in `~/.claude/deferred-kb-sync/` using its established frontmatter schema. The report/plan body bytes match local docs exactly, including headings and whitespace. This is pending synchronization, not a claim that remote notes were successfully written. Existing SessionStart/SessionEnd hooks will retry and verify before deleting the queue files.
-
-[Publication manifest](publication-manifest.json) records source paths, destination titles/directories, SHA-256 values and staging state. The final plan body SHA-256 is `50daf568b55846803836bfb98addcf9e489d7765f92132391bc9f0c76f938bce`.
+The [publication manifest](publication-manifest.json) records each local source, canonical destination, current SHA-256 and verified publication status. The research hub and session record are in the [November 28 KB hub](memory://master-kb/projects/askenly/research/2026-11-28-mobile-mcp/index) and [session transcript](memory://master-kb/projects/askenly/research/2026-11-28-mobile-mcp/session-transcript). The refreshed plan body SHA-256 is `ec7f888250a5091306ba5f2b74a7b0752f4d584f458bc3a3d37c46a9ef62bfb5`.
 
 ## Validation and limits
 

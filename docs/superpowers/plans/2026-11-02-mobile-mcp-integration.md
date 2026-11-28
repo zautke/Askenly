@@ -10,14 +10,22 @@
 
 **Spec:** [Mobile MCP design](../specs/2026-11-02-mobile-mcp-design.md).
 
-**Status:** Research-backed proposal for review. No MCP product implementation is part of this documentation pull request. Evidence checked 2026-11-02; recheck upstream releases before execution.
+**Status:** Research refreshed November 28, 2026. The [research hub and session transcript](memory://master-kb/projects/askenly/research/2026-11-28-mobile-mcp/index) record sources, decisions and live acceptance criteria. Product implementation and device verification are pending.
 
 **Verified toolchain:** Swift 6.4.2, Xcode 27.2. The current library fix-worktree manifest declares Swift tools 6.4 (confirmed by Codemunch); its reusable platform floors remain iOS 17/macOS 14, independently of Askenly's iOS 27 target. See [report 04](../../research/2026-11-02-mcp/04-swift64-apple-frameworks.md) for availability and evidence, including the correction to the initial tools-6.2 briefing.
+
+## Assignments and acceptance order
+
+The coordinator owns cross-repository integration. Luna (xhigh) owns each of three assignments: MLX comparison and prerequisite repairs, protocol adapter and catalog, and live conformance and provider round trips. Terra (xhigh) owns native authorization, scene-specific approvals, accessibility and physical-device evidence. Run up to three workers at once. Start conformance and prerequisite repairs in parallel, then branch feature work from reviewed development.
+
+On the same physical iOS 27 device compare direct MLX with `MLXLanguageModel` using the same model, quantization, prompts and tool schemas. Measure call fidelity, latency, memory, cancellation and restoration. Check LFM3 repairs against [MLX Swift LM 3.33.0](https://github.com/ml-explore/mlx-swift-lm/releases/tag/3.33.0). Test the direct path in an iOS 17 library consumer. Largo has Swift 6.4.2; upstream released [6.4.3](https://forums.swift.org/t/announcing-swift-6-4-3/90941).
+
+Run the [sequential live protocol](memory://master-kb/projects/askenly/research/2026-11-28-mobile-mcp/live-mcp-test-protocol) in order: first contact, native sign-in, revision selection, paginated catalog, approved KB lookup, streaming and input continuation, interruption and restoration, then all supported provider loops. Modern HTTP uses per-request metadata. Legacy uses `initialize` and `notifications/initialized`. Both call `tools/call`. Run independent client conformance for each dated revision. Record expected negative outcomes, physical evidence and metrics.
 
 ## Global constraints
 
 - iPad/iPhone first; remote Streamable HTTP endpoints are mandatory. No local stdio server launcher, helper daemon, mobile shell or loopback OAuth listener.
-- Target official MCP `2026-07-28`, the latest revision verified on 2026-11-02. Show actual legacy compatibility explicitly; never simulate modern support with a header override.
+- Target official MCP `2026-07-28`, the latest revision verified on 2026-11-28. Show actual legacy compatibility explicitly; never simulate modern support with a header override.
 - Public reusable code and views live in the existing `BraisenlyAI` product (`Sources/AI` inside sibling BraisenlySwiftUI package). Keep `BraisenlySwiftUI` presentation primitives provider/protocol independent.
 - Preserve local MLX/LFM3 inference alongside remote MCP tools; the MCP network connection does not require cloud model inference. Never download model weights to largo.
 - Preserve package floors iOS 17/macOS 14 unless a reviewed requirement proves a change necessary. Askenly currently declares iOS 27; do not conflate its app floor with the reusable package floor. Compile newer APIs behind explicit availability checks.
@@ -25,7 +33,7 @@
 - Access adagio services as `adagio.local`; any test service hosted there binds `0.0.0.0` with its unique configured port. No hardcoded address literals or local substitute services.
 - Complete prerequisite pre-merge repairs and integrate by reviewed PR before branching implementation from `development`. Existing fix-worktree edits are not assumed merged or verified.
 - Use `gh` for GitHub operations and Codemunch for indexed code navigation. All source copying needs a pinned origin and preserved applicable notices. Do not copy GPL/AGPL app code into the package without an explicit compatible licensing decision.
-- Main promotion is separate. Merges to `development` receive a MINOR bump and PATCH reset, exactly three release numbers, and a `changeset.md` entry; existing review/live/ledger gates still apply.
+- Main promotion is separate. Merges to `development` receive a MINOR bump and PATCH reset, exactly three release numbers, and a `CHANGELOG.md` entry; existing review/live/ledger gates still apply.
 
 ## Review focus
 
@@ -37,7 +45,7 @@
 
 ## Source reuse decisions
 
-Import the official SDK package instead of copying protocol code into Askenly. Stable `0.12.1` is evidence for existing APIs only: reviewed official `main` still ends at `2025-11-25`. Evaluate open PR #314 (`aa545cb891262979cd800170b6037143d6409d02`) as a candidate, not as a conformant release. Do not pin its SHA to the official package URL without proving SwiftPM can fetch that revision from the selected repository.
+Evaluate [upstream PR #372](https://github.com/modelcontextprotocol/swift-sdk/pull/372) at `d3ddb6bc950ba8ee393e6c22f74145828e57b12c` first. Upstream reports passing both eras. Independently run the client harness, verify mobile package resolution, license and schema-validation coverage. Use released `0.12.1` as the legacy control and #314 for regression isolation. Recheck for a passing tagged release at dependency selection.
 
 Use ETOS LLM Studio as a lifecycle/approval architecture reference; its GPL code is not selected for import. CopilotChat's MIT model-loop pattern is worth testing conceptually, but its custom `2025-03-26` client is not the transport base. Ayna's inspected MCP implementation is macOS-only; OpenClient's documented MCP execution is backend-mediated. See complete candidate/source/license qualifications in the research logs.
 
@@ -50,7 +58,7 @@ Official SDK licensing is transitioning: new code is Apache-2.0, prior unconsent
 **Consumes:** Official revision, SDK release metadata, source and license at execution time.
 **Produces:** A fetchable, exact reviewed SDK revision and a passing mobile-client compatibility matrix. No production callers depend on guessed candidate APIs.
 
-- [ ] Recheck official `specification/latest`, `gh api repos/modelcontextprotocol/swift-sdk/releases/latest`, current `Versioning.swift`, and PR #314 merge/review status. Record publication and access dates separately.
+- [ ] Recheck official `specification/latest`, `gh api repos/modelcontextprotocol/swift-sdk/releases/latest`, current `Versioning.swift`, and PR #372 merge/review status. Record publication and access dates separately.
 - [ ] Write failing wire fixtures for modern `server/discover`, required request metadata/headers, JSON versus incremental SSE, `resultType`, structured outputs, pagination/cache fields, `subscriptions/listen`, multi-round-trip user input, and unsupported-version selection.
 - [ ] Add legacy remote fixtures, including authorization failures that must not trigger downgrade and modern errors that must not trigger legacy initialization.
 - [ ] Inspect candidate code for every fixture. Prefer a released official revision; otherwise propose the exact reviewed patch/fork provenance before production adoption. Missing modern semantics must be implemented and tested in the dependency boundary; never rename an older revision to claim compliance.
@@ -143,7 +151,7 @@ Official SDK licensing is transitioning: new code is Apache-2.0, prior unconsent
 
 **Files:** append-only project run ledger/test-metrics registry in kb; library `docs/protocols/MCP_COMPATIBILITY.md`; Askenly `docs/verification/` report and screenshots.
 
-- [ ] Select first real remote server configuration and both lowest-supported physical device classes. Configure tests as public users encounter them; no prewarming or local weights on largo.
+- [ ] Use the canonical KB at `https://kb.braisenly.com/mcp` as the first real server; select both physical device classes. Configure tests as public users encounter them; no prewarming or local weights on largo.
 - [ ] On physical iPhone and iPad, exercise native sign-in/cancel, modern and legacy discovery, actual approved tool execution, tool error, user denial, unsupported schema, structured/multimodal result rendering and model continuation. Record exact app/library/SDK/server revisions.
 - [ ] Capture screenshots before/after user actions; inspect native device logs and transport telemetry. Test Wi-Fi loss/restore, cellular transition, LAN permission denial, hostname/trust failure, lock/background/foreground, app termination/relaunch, two scenes and concurrent local MLX inference.
 - [ ] Measure discovery latency, time to first tool result, cancellation-to-quiescence, duplicate execution count, peak/resident memory, suspension memory and transcript-restoration correctness. Register metrics once and append each later subsystem run; warning bands report findings rather than silently becoming gates.
@@ -159,4 +167,4 @@ Official SDK licensing is transitioning: new code is Apache-2.0, prior unconsent
 
 ## Open deployment inputs
 
-The first actual server endpoints, native OAuth registrations, minimum physical device models, approved output/round/concurrency limits and any durable Tasks requirement must be supplied or selected before the owning tasks execute. These are deployment inputs, not reasons to substitute older protocol support or a desktop-only architecture. Dependency choice is resolved by Task 1's evidence, not by an arbitrary SDK version in this proposal.
+The initial deployment is the canonical KB. The release covers core tools; durable Tasks remain unadvertised. Select deployment-owned OAuth registration, physical devices and policy limits before their owning tasks. Task 1 selects the dependency from conformance evidence.
