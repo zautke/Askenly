@@ -10,22 +10,50 @@
 
 **Spec:** [Mobile MCP design](../specs/2026-11-02-mobile-mcp-design.md).
 
-**Status:** Research refreshed November 28, 2026. The [research hub and session transcript](memory://master-kb/projects/askenly/research/2026-11-28-mobile-mcp/index) record sources, decisions and live acceptance criteria. Product implementation and device verification are pending.
+**Status:** Research refreshed November 28, 2026; design and plan re-verified against the exact checkouts and refreshed SOTA on November 29, 2026. The [research hub and session transcript](memory://master-kb/projects/askenly/research/2026-11-28-mobile-mcp/index) record sources, decisions and live acceptance criteria, plus the 2026-11-29 SOTA-delta note. Product implementation and device verification are pending. Planning docs ride draft [PR #2](https://github.com/zautke/Askenly/pull/2) (`docs/mcp-integration-plan` → `development`).
 
-**Verified toolchain:** Swift 6.4.2, Xcode 27.2. The current library fix-worktree manifest declares Swift tools 6.4 (confirmed by Codemunch); its reusable platform floors remain iOS 17/macOS 14, independently of Askenly's iOS 27 target. See [report 04](../../research/2026-11-02-mcp/04-swift64-apple-frameworks.md) for availability and evidence, including the correction to the initial tools-6.2 briefing.
+**Verified checkout state (2026-11-29):**
+- BraisenlySwiftUI `development` @ `a2f15d7` (0.4.0) **already contains** the AI chat sources and the LFM3 wiring — `fix/lfm3-inference-corrections` tip `8570eb1` is an ancestor of `development`. The inference/cancellation/persistence *repair* is still **uncommitted** in the `/Volumes/MACDEV/BraisenlySwiftUI-fix-lfm3` worktree (9 modified files incl. `Package.swift`, `AIChatSession.swift`, `AIConversationStore.swift`, `AIOnDeviceMLXChatClient.swift`, tests) with **no fix PR**.
+- Askenly `development` @ `cc35eb8` has no app code; the app lives on `add-askenly-project` @ `2090a56` behind open [PR #1](https://github.com/zautke/Askenly/pull/1) (base `main` — must be retargeted to `development`). The `/Volumes/MACDEV/Askenly-fix-build` worktree holds the same tip with staged bundle deletions to inspect individually.
+
+**Verified toolchain:** Swift 6.4.2 on the working machine (upstream released [6.4.3](https://forums.swift.org/t/announcing-swift-6-4-3/90941) 2026-11-20 — recheck before pinning), Xcode 27.2. The library fix-worktree manifest declares Swift tools 6.4; reusable platform floors remain iOS 17/macOS 14, independently of Askenly's iOS 27 target. See [report 04](../../research/2026-11-02-mcp/04-swift64-apple-frameworks.md) for availability and evidence.
+
+## Verified one-turn trace (2026-11-29, exact checkouts)
+
+One actual user turn, with symbols, callers and lines (library checkout `/Volumes/MACDEV/BraisenlySwiftUI-fix-lfm3`, app checkout `/Volumes/MACDEV/Askenly-fix-build`):
+
+1. **Composition.** `AskenlyApp` creates `@State workspaceController = AIChatWorkspaceController()` → `ContentView(controller:)` → `AIChatWorkspaceView(controller:)`. `AIChatWorkspaceController.init` (AIChatWorkspaceController.swift:34) loads `AIInferenceConfiguration` from UserDefaults (`com.zautke.Askenly.inferenceConfig`) and conversations from `AIConversationStore.loadConversations()`, then constructs `AIMultiProviderChatClient(configurationProvider:)` (a live-config closure) and `AIChatSession`, wiring `onConversationUpdated` → `schedulePersistence()`.
+2. **Send.** `AIChatSession.send()` (AIChatSession.swift:76) trims the draft, appends the user `AIMessage`, sets `isResponding`, calls `startResponse()` (:117) which spawns `Task { receiveResponse(id:) }`.
+3. **Request build.** `receiveResponse(id:)` (:129) appends a streaming assistant message and builds `AIChatRequest(messages:modelID:systemPrompt:temperature:)` — **no tool snapshot exists in the request**. The turn snapshot must enter here (or at construction, see Task 5).
+4. **Provider selection.** `AIMultiProviderChatClient.streamResponse` (AIMultiProviderChatClient.swift:14) reads `configurationProvider()`, switches on the active profile, and constructs per call: MLX → `AIOnDeviceMLXChatClient(modelIdentifier:)` (:20 — its `toolSpecifications`/`toolHandler` parameters are **never passed**), Foundation Models → `AIFoundationModelsChatClient(fallbackClient:)`, OpenAI-compatible, Anthropic.
+5. **Generation.** The provider client returns `AsyncThrowingStream<AIChatResponseEvent>`; `AIChatSession.apply(_:to:)` (:172) appends text deltas, upserts `AIToolCall` summaries into `AIMessage.toolCalls` by id, and `finished` sets `.complete`. Tool handling today exists **only** in `AIOnDeviceMLXChatClient.streamResponse` (:166): `MLXLMCommon.ChatSession(tools:toolDispatch:)` → `executeTool(name:arguments:emit:)` → injected `toolHandler: (String, Data) async throws -> String`, with the result round-tripping inside the chat session. Loader progress and token telemetry are surfaced as pseudo-`AIToolCall`s (`huggingface_mlx_loader`, `mlx_metal_telemetry`) — the plan must keep them out of the MCP approval path.
+6. **Persistence + resumption.** `onConversationUpdated` → `AIChatWorkspaceController.schedulePersistence()` → `AIConversationWriter.save` actor → `AIConversationStore.saveConversations` (whole-array JSON). Relaunch re-enters at `AIChatWorkspaceController.init`. `AIMessage.toolCalls` persists only id/name/summary/state — **arguments and results are not persisted**; canonical execution records are created by Task 2.
+
+Where tools enter: turn snapshot at step 3, executor injection at step 4 (construction site), approval + dispatch inside the injected handler at step 5, canonical records before `finished` at step 5, and `AIMessage` additive decoding at step 6. Existing text-only callers keep working: every new parameter defaults (empty snapshot, nil executor), and `AIChatRequest`/`AIMessage` gains only optional fields with legacy-safe decoding.
 
 ## Assignments and acceptance order
 
-The coordinator owns cross-repository integration. Luna (xhigh) owns each of three assignments: MLX comparison and prerequisite repairs, protocol adapter and catalog, and live conformance and provider round trips. Terra (xhigh) owns native authorization, scene-specific approvals, accessibility and physical-device evidence. Run up to three workers at once. Start conformance and prerequisite repairs in parallel, then branch feature work from reviewed development.
+Named roster (Luna agents run at `xhigh`; Terra is the iOS/native specialist). The coordinator owns cross-repository integration, dependency decisions and release evidence; at most three workers active besides the coordinator.
 
-On the same physical iOS 27 device compare direct MLX with `MLXLanguageModel` using the same model, quantization, prompts and tool schemas. Measure call fidelity, latency, memory, cancellation and restoration. Check LFM3 repairs against [MLX Swift LM 3.33.0](https://github.com/ml-explore/mlx-swift-lm/releases/tag/3.33.0). Test the direct path in an iOS 17 library consumer. Largo has Swift 6.4.2; upstream released [6.4.3](https://forums.swift.org/t/announcing-swift-6-4-3/90941).
+| Worker | Assignment | Bounded deliverable | Depends on | Review owner |
+| --- | --- | --- | --- | --- |
+| Coordinator (me) | Integration, roster, dependency decisions, release evidence | Merged reviewed PRs, run ledger, this plan | — | User |
+| Luna `prereq_current` | WP-0: land the uncommitted library repair as a fix PR; retarget Askenly PR #1 to `development` | Two reviewed prerequisite PRs merged into `development` | — | Coordinator |
+| Luna `wire_current` | WP-1 + WP-3: protocol dependency proof, then connection/catalog/registration lifecycle | Conformance-run SDK pin + `AIMCPConnection`/`AIMCPToolCatalog`/`AIMCPServerStore` with tests | WP-0 | Coordinator |
+| Luna `registry_current` | WP-2: canonical tool types + registration/authorization state research (CIMD, PKCE, native flows) | `AITool*` contracts with history tests; registration research note under the kb research parent | WP-0 | Coordinator |
+| Luna `loop_current` | WP-4 + WP-5: executor/approval boundary, then per-provider tool loops | `AIToolExecutor` tests + four adapter round-trip suites | WP-2, WP-3 | Coordinator |
+| Terra `terra_native` | WP-6 + WP-7: registration/approval views, thin app composition, then physical-device evidence | Importable views + device evidence pack (screenshots, logs, metrics) | WP-4, WP-5 | Coordinator |
+
+Order: WP-0 first (both repos reviewed and merged). WP-1 and WP-2 run in parallel next. WP-3 → WP-4/WP-5 → WP-6 → WP-7. Each worker gets a scoped handoff, the five base tools, a deadline, and a checkable deliverable; the coordinator monitors liveness and recovers or finishes stalled work inline.
+
+On the same physical iOS 27 device compare direct MLX with `MLXLanguageModel` using the same model, quantization, prompts and tool schemas. Measure call fidelity, latency, memory, cancellation and restoration. Check LFM3 repairs against [MLX Swift LM 3.33.0](https://github.com/ml-explore/mlx-swift-lm/releases/tag/3.33.0) (recheck for newer releases before pinning). Test the direct path in an iOS 17 library consumer.
 
 Run the [sequential live protocol](memory://master-kb/projects/askenly/research/2026-11-28-mobile-mcp/live-mcp-test-protocol) in order: first contact, native sign-in, revision selection, paginated catalog, approved KB lookup, streaming and input continuation, interruption and restoration, then all supported provider loops. Modern HTTP uses per-request metadata. Legacy uses `initialize` and `notifications/initialized`. Both call `tools/call`. Run independent client conformance for each dated revision. Record expected negative outcomes, physical evidence and metrics.
 
 ## Global constraints
 
 - iPad/iPhone first; remote Streamable HTTP endpoints are mandatory. No local stdio server launcher, helper daemon, mobile shell or loopback OAuth listener.
-- Target official MCP `2026-07-28`, the latest revision verified on 2026-11-28. Show actual legacy compatibility explicitly; never simulate modern support with a header override.
+- Target official MCP `2026-07-28`, the latest revision verified 2026-11-29 (spec check date). Show actual legacy compatibility explicitly; never simulate modern support with a header override.
 - Public reusable code and views live in the existing `BraisenlyAI` product (`Sources/AI` inside sibling BraisenlySwiftUI package). Keep `BraisenlySwiftUI` presentation primitives provider/protocol independent.
 - Preserve local MLX/LFM3 inference alongside remote MCP tools; the MCP network connection does not require cloud model inference. Never download model weights to largo.
 - Preserve package floors iOS 17/macOS 14 unless a reviewed requirement proves a change necessary. Askenly currently declares iOS 27; do not conflate its app floor with the reusable package floor. Compile newer APIs behind explicit availability checks.
@@ -45,11 +73,23 @@ Run the [sequential live protocol](memory://master-kb/projects/askenly/research/
 
 ## Source reuse decisions
 
-Evaluate [upstream PR #372](https://github.com/modelcontextprotocol/swift-sdk/pull/372) at `d3ddb6bc950ba8ee393e6c22f74145828e57b12c` first. Upstream reports passing both eras. Independently run the client harness, verify mobile package resolution, license and schema-validation coverage. Use released `0.12.1` as the legacy control and #314 for regression isolation. Recheck for a passing tagged release at dependency selection.
+Evaluate [upstream PR #372](https://github.com/modelcontextprotocol/swift-sdk/pull/372) first. Verified 2026-11-29: open, non-draft, "MCP Swift SDK 1.0.0", head `ee0c4264741c0870929318641a13a4c3ba377b86` (the branch moved after the 2026-11-28 pin `d3ddb6bc`; recheck the head at execution). Upstream reports passing both eras. Independently run the client harness, verify mobile package resolution, license and schema-validation coverage. Use released `0.12.1` (still the latest tag as of 2026-11-29, published 2026-05-07) as the legacy control and #314 (`aa545cb`, open) for regression isolation.
 
 Use ETOS LLM Studio as a lifecycle/approval architecture reference; its GPL code is not selected for import. CopilotChat's MIT model-loop pattern is worth testing conceptually, but its custom `2025-03-26` client is not the transport base. Ayna's inspected MCP implementation is macOS-only; OpenClient's documented MCP execution is backend-mediated. See complete candidate/source/license qualifications in the research logs.
 
 Official SDK licensing is transitioning: new code is Apache-2.0, prior unconsented contributions retain MIT, and non-spec documentation is CC-BY-4.0. Capture the exact chosen revision's LICENSE/NOTICE and retain applicable notices; GitHub's `Other` label is not the license text.
+
+## Task 0: Land prerequisites before feature work
+
+**Owner:** Luna `prereq_current`. **Files:** library fix worktree (`/Volumes/MACDEV/BraisenlySwiftUI-fix-lfm3`, branch `fix/lfm3-inference-corrections`, 9 dirty files); Askenly PR #1 (branch `add-askenly-project`, base `main`).
+
+**Consumes:** Nothing. **Produces:** Both repositories on a reviewed, clean `development` that feature branches can start from.
+
+- [ ] Run the library suite against the dirty repair state: `swift test` in `/Volumes/MACDEV/BraisenlySwiftUI-fix-lfm3`. Record pass/fail per file: `Package.swift`, `AIChatSession.swift`, `AIChatWorkspaceController.swift`, `AIConversationStore.swift`, `AILFM3MLXModel.swift`, `AIOnDeviceMLXChatClient.swift`, `AIChatWorkspaceView.swift`, `BraisenlyDocumentCanvas.swift`, `BraisenlyAITests.swift`.
+- [ ] Commit the repair as one or more conventional commits (`fix(ai): …`) on `fix/lfm3-inference-corrections`, push, and open the fix PR into `development`. Review, address findings, merge with the prescribed MINOR version bump + `CHANGELOG.md` entry.
+- [ ] Inspect Askenly fix-build staged bundle deletions (`mlx-swift_Cmlx.bundle`, `swift-transformers_Hub` configs) individually: either restore them in a commit explaining why, or commit their removal with build evidence that inference still resolves bundles correctly on device floor.
+- [ ] Retarget Askenly PR #1 base `main` → `development` (`gh pr edit 1 --repo zautke/Askenly --base development`). Verify package resolution from a clean clone: `swift package resolve` / Xcode build of the app target.
+- [ ] Merge PR #1 into `development` after review. Only then branch `feat/mcp-*` work in both repos from their reviewed `development` tips.
 
 ## Task 1: Select and prove the protocol dependency
 
@@ -86,19 +126,20 @@ Official SDK licensing is transitioning: new code is Apache-2.0, prior unconsent
 - [ ] Test changing model adapters preserves the canonical tool/result linkage. No display-summary parsing may reconstruct arguments or results.
 - [ ] Run `swift test --filter AIToolHistoryTests`; commit and push after expected passes.
 
-## Task 3: Implement remote connections and catalog
+## Task 3: Implement registration lifecycle, remote connections and catalog
 
-**Create:** `Sources/AI/MCP/AIMCPServerConfiguration.swift`, `AIMCPServerStore.swift`, `AIMCPConnection.swift`, `AIMCPToolCatalog.swift`.
-**Tests:** `Tests/BraisenlyAITests/AIMCPConnectionTests.swift`, `AIMCPToolCatalogTests.swift`.
+**Create:** `Sources/AI/MCP/AIMCPServerProfile.swift` (profile + add/validate/edit/enable/disable/reconnect/remove state machine), `AIMCPServerStore.swift`, `AIMCPConnection.swift`, `AIMCPToolCatalog.swift`.
+**Tests:** `Tests/BraisenlyAITests/AIMCPServerStoreTests.swift`, `AIMCPConnectionTests.swift`, `AIMCPToolCatalogTests.swift`.
 
 **Consumes:** SDK pin from Task 1 and canonical types from Task 2.
-**Produces:** `AIMCPConnection` actor with `discover() async throws`, `listTools(cursor: String?) async throws`, `call(_ invocation: AIToolInvocation) async throws -> AIToolResult`, and `disconnect() async`. SDK result types stay internal. `AIMCPToolCatalog.snapshot() async -> [AIToolDefinition]` returns the enabled, stable snapshot.
+**Produces:** `AIMCPServerProfile` with stable `serverID: UUID` minted at creation (never derived from the URL); duplicate-endpoint add rejected pointing at the existing profile; endpoint/issuer edit invalidates authorization + catalog for that identity without changing it; removal revokes where supported, purges tokens/catalog, and keeps conversation history renderable. `AIMCPConnection` actor with `discover() async throws`, `listTools(cursor: String?) async throws`, `call(_ invocation: AIToolInvocation) async throws -> AIToolResult`, and `disconnect() async`. SDK result types stay internal. `AIMCPToolCatalog.snapshot() async -> [AIToolDefinition]` returns the enabled, stable snapshot.
 
+- [ ] Registration-lifecycle tests first: add→persist `unverified` without a completed OAuth round trip; duplicate endpoint rejected; validate states (unreachable, TLS/hostname, 401 challenge, unsupported revision) each distinct and none silently downgrading; edit endpoint/issuer invalidates auth+catalog; enable/disable gates snapshot membership and cancels in-flight work; remove revokes, purges, preserves history records.
 - [ ] Write failing tests for paginated lists, duplicate/looping cursors, auth-scoped cache invalidation, `ttlMs` expiry, scoped subscriptions, interrupted JSON/SSE frames, bounded response size and disconnect-during-discovery.
 - [ ] Implement per-server actor ownership and generation checks so stale operations cannot publish into a replacement connection. Use SDK URLSession streaming; no custom HTTP stack or preflight reachability gate.
 - [ ] Implement the single authoritative server profile store and injected configuration limits. Refresh subscriptions on foreground demand; share one listener per server only where the chosen protocol requires it.
 - [ ] Distinguish transport, protocol and tool errors. Preserve original invocation identity for uncertain outcomes. Test no automatic mutating replay after a connection loss.
-- [ ] Run `swift test --filter AIMCPConnectionTests` and `swift test --filter AIMCPToolCatalogTests`; commit and push.
+- [ ] Run `swift test --filter AIMCPServerStoreTests && swift test --filter AIMCPConnectionTests && swift test --filter AIMCPToolCatalogTests`; commit and push.
 
 ## Task 4: Native authorization and approval
 
@@ -108,8 +149,10 @@ Official SDK licensing is transitioning: new code is Apache-2.0, prior unconsent
 **Consumes:** Server configuration/connection and invocation/result types.
 **Produces:** SDK authorization delegate backed by scene-anchored `ASWebAuthenticationSession`, an injected persistent token-store adapter, and `AIToolExecutor.execute(_ invocation: AIToolInvocation, conversationID: UUID) async throws -> AIToolResult`.
 
-- [ ] Write authorization fixtures for resource/issuer discovery, proof key for code exchange (PKCE), callback/state validation, refresh single-flight, issuer change and user cancellation. Use native public-client registration; deployment supplies actual redirect and registration values.
-- [ ] Bridge the selected SDK's actual auth API to AuthenticationServices. Use an availability-appropriate app/HTTPS callback; never start a localhost callback server. Keep network refresh off the main actor and presentation on it.
+- [ ] Authorization is a separate persisted object from the profile (`AIMCPAuthorizationRecord`): registration mode, redirect scheme, scopes, issuer metadata, Keychain token references. Adding a profile never requires a finished registration; authorization attaches later.
+- [ ] Write authorization fixtures for resource/issuer discovery, proof key for code exchange (PKCE), callback/state validation, refresh single-flight, issuer change and user cancellation. Registration modes in order: Client ID Metadata Documents (CIMD, preferred by 2026-07-28), deployment-owned static client, Dynamic Client Registration only as documented legacy fallback. Deployment supplies actual redirect and registration values.
+- [ ] Bridge the selected SDK's actual auth API to AuthenticationServices. Callback completes through the registered custom scheme owned by the scene that started it; never start a localhost callback server. Keep network refresh off the main actor and presentation on it.
+- [ ] Local-network denial, name-resolution failure and Wi-Fi→cellular loss surface as distinct profile states (design "Registration lifecycle" §7), never as protocol downgrades.
 - [ ] Write approval tests: pending invocation executes zero times; allow executes once; deny/dismiss/cancel resolves the waiter without network execution; changing arguments/server identity invalidates approval. Server annotations cannot grant approval.
 - [ ] Implement executor cancellation/error mapping and per-conversation limits. Approval state identifies both conversation and scene; one window cannot accept another's pending request.
 - [ ] Run the two focused suites; commit and push. Native callback behavior remains a physical-device gate in Task 7.
@@ -127,7 +170,8 @@ Official SDK licensing is transitioning: new code is Apache-2.0, prior unconsent
 - [ ] Inject catalog/executor through controller/router construction. Keep tool schemas off the static global configuration provider and resolve them for each turn. Never duplicate execution loops at both SDK/model framework and outer host levels.
 - [ ] Add OpenAI-compatible and Anthropic request/stream fixtures covering fragmented/multiple calls and result roles. Execute their declared tool operations through the same executor and map complete output with explicit representation limits.
 - [ ] Verify current Apple Foundation Models Tool/dynamic-schema APIs and availability using report 04 plus exact SDK headers/docs. Implement the supported dynamic adapter or declare a visible per-model schema incompatibility; do not present an unsupported profile as fully tool-capable. Do not raise the package OS floor implicitly.
-- [ ] Add tests for model switch, catalog refresh mid-turn, server removal, cancellation during approval/execution, bounded recursive calls, and reconnect after a possibly completed mutation. Persist the canonical execution record before reporting completion.
+- [ ] Map continuation ownership per adapter (design "One complete model turn" §): MLX — result round-trips inside `MLXLMCommon.ChatSession` via `toolDispatch`; OpenAI-compatible — append `role:"tool"` messages keyed to the provider call ID and issue the follow-up request; Anthropic — append `tool_result` blocks keyed to `tool_use_id`; Foundation Models — resolve the `Tool` call into the same `LanguageModelSession` round. Multi-call turns: assemble every streamed call in a round, execute each through the executor, and only then continue; bounded rounds enforced by configuration.
+- [ ] Add tests for model switch, catalog refresh mid-turn, server removal, cancellation during approval/execution, bounded recursive calls, and reconnect after a possibly completed mutation. An uncertain post-disconnect outcome records `uncertain` and is never auto-replayed; a fresh explicit user action is required to re-dispatch. Persist the canonical execution record before reporting completion.
 - [ ] Run `swift test --filter AIToolRoundTripTests`, then the complete library suite; commit and push. Numerical model/real-server execution is separately required on target hardware.
 
 ## Task 6: Importable mobile views and thin Askenly composition
@@ -140,7 +184,7 @@ Official SDK licensing is transitioning: new code is Apache-2.0, prior unconsent
 **Consumes:** Injected services from Tasks 3–5.
 **Produces:** Askenly composes reusable server management, enabled-tool list and approval views. It owns only deployment configuration and scene-level presentation routing.
 
-- [ ] Test and implement add/edit/enable/disconnect/reconnect, empty/loading/error/denied states, negotiated revision display, tool selection, and request/result details using existing design primitives.
+- [ ] Test and implement add/validate/authorize/edit/enable/disable/reconnect/remove with relaunch persistence, empty/loading/error/denied states, negotiated revision display, tool selection, and request/result details using existing design primitives. Keep pseudo-`AIToolCall`s (`huggingface_mlx_loader`, `mlx_metal_telemetry`) out of approval surfaces.
 - [ ] Keep app-scoped server/auth/catalog ownership separate from scene-scoped chat and approval state. Write the two-window test: closing/backgrounding one scene does not cancel another's request or route its OAuth callback incorrectly.
 - [ ] Handle scene background/foreground and local persistence explicitly. Stop optional listeners when no scene needs them; do not claim an ordinary SSE call survives suspension or force quit. Durable remote jobs use only a supported Tasks extension with persisted handles.
 - [ ] Declare local-network purpose text when LAN endpoints are supported. Add only callback/associated-domain capabilities actually required by selected registration; validate hostname/TLS on device without broad transport-security bypasses.
@@ -167,4 +211,4 @@ Official SDK licensing is transitioning: new code is Apache-2.0, prior unconsent
 
 ## Open deployment inputs
 
-The initial deployment is the canonical KB. The release covers core tools; durable Tasks remain unadvertised. Select deployment-owned OAuth registration, physical devices and policy limits before their owning tasks. Task 1 selects the dependency from conformance evidence.
+Settled by user decision (session transcript, 2026-11-28): the first deployment endpoint is the canonical KB (`https://kb.braisenly.com/mcp`); the release scope is core tools; durable Tasks remain unadvertised. Remaining external inputs, recorded here and owned elsewhere: deployment-owned OAuth registration values (client ID/redirect — needed by Task 4), physical iPhone/iPad identities and OS builds (Task 7), and policy limits (round bounds, output size, concurrency — Task 3/5 configuration). Task 1 selects the dependency from conformance evidence.

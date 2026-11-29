@@ -1,6 +1,6 @@
 # Mobile MCP tools through BraisenlyAI
 
-Status: proposed design, researched 2026-11-02. Implementation requires design review and the protocol conformance gate below. The companion plan is a proposal, not authorization to ship an unverified SDK candidate.
+Status: proposed design, researched 2026-11-02, refreshed with verification 2026-11-29 (SOTA delta, prerequisite branch state, and the verified one-turn trace). Implementation requires design review and the protocol conformance gate below. The companion plan is a proposal, not authorization to ship an unverified SDK candidate.
 
 ## Intent and fixed requirements
 
@@ -8,11 +8,19 @@ Askenly on a physical iPad or iPhone connects to remote MCP servers over Streama
 
 Use the latest official MCP specification, `2026-07-28` as checked today. Support compatible older remote servers without falsely labeling them current. A pipe transport compiling for iOS does not imply that an iOS app can launch arbitrary stdio server processes. Mobile deployment must not require a shell, local server, package installer, or desktop gateway.
 
-## Existing boundaries
+## Existing boundaries (verified 2026-11-29)
 
-`AskenlyApp` owns `AIChatWorkspaceController`, and `ContentView` embeds `AIChatWorkspaceView`. The library exports `BraisenlyAI` from `Sources/AI` and `BraisenlySwiftUI` primitives separately. Existing MLX client tool-specification/handler injection is a useful seam, but the provider router does not connect it to a tool catalog. Message persistence currently does not represent complete provider tool-call/result relationships. Preserve existing conversation decoding when extending that model.
+Verified composition and one-turn trace (symbols, callers, lines) live in the companion plan's "Verified one-turn trace" section. Summary:
 
-Pre-merge package/build/cancellation/persistence repairs in the sibling fix worktrees remain prerequisite work; the MCP feature must be rebased onto their reviewed `development` result. This document does not claim those repairs passed or were merged.
+- `AskenlyApp` owns `AIChatWorkspaceController` (its `init` loads `AIInferenceConfiguration` from UserDefaults key `com.zautke.Askenly.inferenceConfig` and conversations from `AIConversationStore`), and `ContentView` embeds `AIChatWorkspaceView`.
+- `AIChatSession` (`@MainActor @Observable`) owns the single response `Task`; `send()` appends the user message and `receiveResponse(id:)` builds `AIChatRequest(messages:modelID:systemPrompt:temperature:)` — a request today carries **no tool snapshot**.
+- `AIMultiProviderChatClient.streamResponse` selects the provider client per call; the MLX branch constructs `AIOnDeviceMLXChatClient(modelIdentifier:)` and never passes its existing `toolSpecifications`/`toolHandler` parameters. `AIOnDeviceMLXChatClient` (uncommitted repair state in the library fix worktree) already routes model-proposed calls through `MLXLMCommon.ChatSession` `toolDispatch` → `executeTool(name:arguments:emit:)` → the injected handler, and continues generation inside the chat session.
+- `AIMessage.toolCalls` holds only the `AIToolCall` UI lifecycle summary (`id`, `name`, `summary`, `state`) — arguments and results are not persisted. Persistence is whole-array JSON via `AIConversationWriter` → `AIConversationStore.saveConversations`; resumption is `AIChatWorkspaceController.init` → `loadConversations()`.
+- Foundation Models, OpenAI-compatible, and Anthropic adapters have no tool support at all today.
+
+The library exports `BraisenlyAI` from `Sources/AI` and `BraisenlySwiftUI` primitives separately. Keep `BraisenlySwiftUI` presentation primitives provider/protocol independent.
+
+Prerequisite state (verified 2026-11-29): BraisenlySwiftUI `development` (`a2f15d7`, 0.4.0) already contains the AI chat sources and the LFM3 wiring commits (`8570eb1` is an ancestor); the inference/cancellation/persistence **repair** is still uncommitted in the `fix/lfm3-inference-corrections` worktree with no fix PR. Askenly's app commits (0f13965…2090a56) exist only on the `add-askenly-project` branch behind open PR #1, which currently targets `main` and must be retargeted to `development` per org policy. Planning docs ride draft PR #2 (`docs/mcp-integration-plan` → `development`). The MCP feature must be rebased onto the reviewed `development` result of both. This document does not claim those repairs passed or were merged.
 
 ## Approaches considered
 
@@ -22,7 +30,65 @@ Pre-merge package/build/cancellation/persistence repairs in the sibling fix work
 | Write JSON-RPC/HTTP/OAuth directly in the app | Full immediate control | Duplicates protocol work and couples Askenly to transport | Reject |
 | Route mobile requests through a custom gateway | Could host subprocess servers remotely | Adds an unnecessary service and does not satisfy direct reusable mobile client architecture | Not required |
 
-The official Swift SDK latest release is `0.12.1`; reviewed main still lists `2025-11-25` as newest supported revision. Upstream PR #314 proposes modern support but is open with unverified checks. First evaluate a pinned candidate in an isolated conformance spike. Prefer an official released revision that passes by execution time; otherwise a narrowly maintained upstream patch is an explicit dependency decision, never silently called a stable official release. Merely setting a newer version header fails this design.
+The official Swift SDK latest release is `0.12.1` (published 2026-05-07; reverified 2026-11-29); reviewed main still lists `2025-11-25` as newest supported revision. Upstream PR #372 ("MCP Swift SDK 1.0.0", open, non-draft, head `ee0c4264…` as of 2026-11-29) proposes dual-era support including the 2026-07-28 revision. First evaluate a pinned candidate in an isolated conformance spike. Prefer an official released revision that passes by execution time; otherwise a narrowly maintained upstream patch is an explicit dependency decision, never silently called a stable official release. Merely setting a newer version header fails this design.
+
+## Registration lifecycle (v1 scope, Streamable HTTP only)
+
+A server **profile** and an OAuth **client registration** are separate persisted objects. A profile is the user-editable record (`AIMCPServerProfile`): stable `serverID: UUID` (generated once at creation, never derived from the URL), display name, endpoint URL, enablement, per-server enabled-tool allowlist, transport revision preference (modern-first, explicit legacy), and authorization state. A client registration is the OAuth client identity (`AIMCPAuthorizationRecord`): registration mode (CIMD client-id metadata document, pre-registered static client, or deprecated DCR fallback), redirect scheme, scopes, issuer metadata cache, tokens (Keychain, references only in the profile document).
+
+User flow, one state machine per profile:
+
+1. **Add.** User enters endpoint URL (+ optional name, auth expectation). The profile is created `unverified` and persisted immediately — adding a profile must never require a completed OAuth round trip first.
+2. **Validate.** Reachability + protocol probe: modern per-request metadata probe (`server/discover` optional; ordinary requests may negotiate inline); legacy probe (`initialize` → `notifications/initialized`) only against legacy servers. Record the negotiated revision. Failures produce actionable states (unreachable, TLS/hostname, 401 challenge, unsupported revision), never silent downgrade.
+3. **Authorize.** When the endpoint returns `401` + `WWW-Authenticate`: parse Protected Resource Metadata, discover the authorization server, run native public-client PKCE through `ASWebAuthenticationSession` (CIMD preferred per 2026-07-28; DCR only as documented fallback). Callback completes in-scene via the registered custom scheme; the app owns the callback, never a loopback listener. Refresh is single-flight, off the main actor. Duplicate-add of the same endpoint is rejected with a pointer to the existing profile; `serverID` stays stable across endpoint edits.
+4. **Edit.** Endpoint/issuer/scope changes invalidate the authorization record and cached catalog for that `serverID` and force revalidation; identity does not change.
+5. **Enable / disable.** Enablement gates catalog snapshot membership and dispatch. Disable stops subscriptions and cancels in-flight operations for that server without deleting history.
+6. **Reconnect.** On transport failure the connection actor regenerates; expired tokens refresh; a refresh failure surfaces a reauthorization state. No automatic mutating replay of any call whose outcome is unknown.
+7. **Remove.** Deleting a profile revokes tokens when the authorization server supports it, purges the token record and cached catalog, and cancels listeners. Conversation history keeps its persisted execution records (labeled with the removed server's identity), so old transcripts still render truthfully.
+
+Local-network endpoints (e.g. `adagio.local` hostnames) get distinct UI states when Local Network permission is denied, name resolution fails, or Wi-Fi→cellular transition makes a LAN endpoint unreachable — none of these are protocol errors and none trigger downgrade.
+
+## One complete model turn (state machine and ownership)
+
+States per user message: `composing → snapshotting → generating → awaitingApproval* → dispatching → recording → continuing* → complete | failed | cancelled | uncertain`. `*` repeats per bounded round. Invariants: at most one active response per session (`isResponding` already enforces this); the catalog snapshot for a turn is immutable once taken; approval binds conversation + scene + exact arguments; dispatch happens at most once per approval; the canonical execution record is persisted before `finished` is applied; an uncertain remote outcome is recorded and never auto-replayed.
+
+```mermaid
+sequenceDiagram
+    participant U as User (scene)
+    participant S as AIChatSession
+    participant R as AIMultiProviderChatClient
+    participant P as Provider adapter (MLX/FM/OpenAI/Anthropic)
+    participant X as AIToolExecutor
+    participant A as Approval UI (scene-scoped)
+    participant C as AIMCPConnection (per server)
+    participant M as Remote MCP server
+    participant H as History store (canonical records)
+
+    U->>S: send()
+    S->>S: append user AIMessage, isResponding=true
+    S->>R: streamResponse(AIChatRequest + turn tool snapshot)
+    R->>P: construct provider client with snapshot + executor
+    P-->>S: textDelta events (streamed)
+    P->>P: model proposes tool call (provider call ID)
+    P->>X: executeTool(name, arguments, emit)
+    X->>A: present server, tool, exact arguments (scene-bound)
+    U->>A: deny
+    A-->>X: denied (zero dispatch)
+    X-->>P: denial outcome as result
+    P-->>S: toolCall event (state .denied) → persisted
+    P->>P: model continues with truthful denial
+    P-->>S: textDelta, finished
+    S->>H: canonical execution record (before finished applied)
+    Note over U,H: approve path: A-->>X: approved → X->>C: dispatch once
+    C->>M: tools/call (modern metadata or legacy session)
+    M-->>C: result (content blocks / structured / input-required)
+    C-->>X: AIToolResult
+    X->>H: persist canonical result first
+    X-->>P: provider-shaped tool result
+    P-->>S: toolCall event (.complete) + continued textDelta
+```
+
+Continuation ownership per adapter: MLX — inside `MLXLMCommon.ChatSession` via `toolDispatch`; the executor's returned serialized result feeds the session's next generation round. OpenAI-compatible — append `role:"tool"` messages with the provider call ID and issue the follow-up request from the adapter. Anthropic — append `tool_result` blocks keyed to `tool_use_id`. Foundation Models — the adapter resolves the `Tool` protocol call, returns the result into the same `LanguageModelSession` round. In all four, the outer loop (`AIChatSession`) stays event-consumer only: it never executes tools and never fabricates results.
 
 ## Component ownership
 
@@ -30,13 +96,14 @@ All names below are proposed public interfaces, not existing APIs. Keep SDK-spec
 
 | Component | Responsibility |
 | --- | --- |
-| `AIMCPServerConfiguration`, `AIMCPServerStore` | Stable server identity, endpoint, enablement and one authoritative persisted configuration document |
-| `AIMCPConnection` actor | SDK adapter for a single remote server: version discovery, requests, notifications, cancellation, auth integration |
+| `AIMCPServerProfile`, `AIMCPServerStore` | Registration lifecycle record: stable `serverID`, endpoint, name, enablement, per-server tool allowlist, revision preference; one authoritative persisted configuration document |
+| `AIMCPAuthorizationRecord`, `AIMCPAuthorization`, `AIMCPTokenStore` | OAuth client identity separate from the profile: registration mode (CIMD/static/DCR fallback), redirect scheme, issuer metadata, Keychain-backed tokens, single-flight refresh |
+| `AIMCPConnection` actor | SDK adapter for a single remote server: version discovery, requests, notifications, cancellation, auth integration, generation-checked replacement |
 | `AIMCPToolCatalog` actor | Paginated discovery, permission-scoped freshness, deterministic tool snapshot and collision-free provider aliases |
 | `AIToolDefinition`, `AIToolInvocation`, `AIToolResult` | Provider-independent schema, arguments, complete output blocks, correlation IDs, execution outcome |
 | `AIToolExecutor` | One approval-and-dispatch boundary shared by every model adapter and manual tool invocation |
 | `AIMCPController` observable model | Main-actor presentation state and user actions; receives connections/catalog/executor by injection |
-| `AIMCPConnectionsView`, `AIMCPToolApprovalSheet` | Importable adaptive management and approval components built from existing BraisenlySwiftUI primitives |
+| `AIMCPConnectionsView`, `AIMCPToolApprovalSheet` | Importable adaptive registration (add→remove), management and approval components built from existing BraisenlySwiftUI primitives |
 
 Use existing `AIToolCallCard` for lifecycle presentation, extending it only for distinct waiting/denied/cancelled/unknown-outcome states. Keep the complete execution record separate from its display summary. Server-returned data stays associated with its server and invocation across provider history, UI, and persistence.
 
@@ -104,6 +171,8 @@ Persist editable server configuration once in the app's Application Support docu
 
 ## Evidence and pending decisions
 
-See the four full [research logs](../../research/2026-11-02-mcp/) and [research context](../../research/2026-11-02-mcp/00-research-context.md). Primary references: [official revision](https://modelcontextprotocol.io/specification/2026-07-28), [HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http), [version compatibility](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning), [SDK candidate](https://github.com/modelcontextprotocol/swift-sdk/pull/314), [native authentication](https://developer.apple.com/documentation/authenticationservices/aswebauthenticationsession), [local-network privacy](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy).
+See the four full [research logs](../../research/2026-11-02-mcp/) and [research context](../../research/2026-11-02-mcp/00-research-context.md). Primary references: [official revision](https://modelcontextprotocol.io/specification/2026-07-28), [HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http), [version compatibility](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning), [authorization incl. CIMD](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization), [Swift SDK PR #372](https://github.com/modelcontextprotocol/swift-sdk/pull/372), [native authentication](https://developer.apple.com/documentation/authenticationservices/aswebauthenticationsession), [local-network privacy](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy).
+
+Verified 2026-11-29: BraisenlySwiftUI `development` (`a2f15d7`) already contains the AI chat sources and LFM3 wiring (`8570eb1` merged); the repair remains uncommitted in the fix worktree. Askenly app code exists only on `add-askenly-project` (PR #1, base `main`, to be retargeted `development`). Planning docs ride draft PR #2 (`docs/mcp-integration-plan` → `development`). Current SOTA deltas and the canonical-kb publication are recorded under [research parent `2026-11-28-mobile-mcp` in the project KB](memory://master-kb/projects/askenly/research/2026-11-28-mobile-mcp/index).
 
 Final SDK revision and imported-source choices require the candidate/license/conformance comparison; first real endpoint and OAuth registration require deployment inputs. Four research reports and the separate builder check informed this proposal. No mobile compatibility or current-framework feature is assumed solely from an SDK README or a search snippet.
